@@ -1,10 +1,62 @@
 """Regression test for native-run tuning telemetry without launching GameGuru MAX."""
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import json
+
+import firstlight_collect as collector
 from firstlight_collect import build_tuning
 
 
 def check(name,value):
     assert value,name
     print('PASS //',name)
+
+
+def check_long_run_report():
+    with TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        log = root / 'runtime.log'
+        out = root / 'reports'
+        stale = b'LUA_ERROR historical\n'
+        lines = [
+            'FIRST_LIGHT music_init',
+            'tick stage=1 pressure=99 contacts=9 health=12',
+            'enemy_activated group=2 index=1 role=rifle reason=proximity',
+        ]
+        lines += ['tick stage=1 pressure=10 contacts=1 health=100'] * 200
+        lines += ['enemy_activated group=2 index=2 role=assault reason=proximity'] * 200
+        lines += ['combat_enter'] * 201
+        log.write_bytes(stale + ('\n'.join(lines) + '\n').encode('utf-8'))
+        (root / 'last-launch.json').write_text(
+            json.dumps({'log_offsets': {str(log): len(stale)}}),
+            encoding='utf-8',
+        )
+        stdout = StringIO()
+        with patch.multiple(collector, DESIGN=root, OUT=out, LOGS=[log]):
+            with redirect_stdout(stdout):
+                collector.main()
+        reports = list(out.glob('first-light-native-*.json'))
+        check('one native report generated', len(reports) == 1)
+        report = json.loads(reports[0].read_text())
+        tuning = report['tuning']
+        check('all director samples retained in metrics', tuning['director_samples'] == 201)
+        check('early pressure peak retained', tuning['peak_pressure'] == 99)
+        check('early contact and health extrema retained',
+              tuning['max_contacts_sampled'] == 9 and tuning['minimum_health_sampled'] == 12)
+        check('full activation histogram retained',
+              tuning['activation_count'] == 201 and tuning['activations_by_role'] == {'rifle': 1, 'assault': 200})
+        check('full combat entry count retained', tuning['combat_entries'] == 201)
+        check('report counts distinguish totals from bounded samples',
+              report['evidence_counts']['director_ticks'] == 201
+              and len(report['evidence']['director_ticks']) == 180
+              and report['evidence_tail_limit'] == 180)
+        check('diagnostic samples keep newest events',
+              all('pressure=10' in line for line in report['evidence']['director_ticks']))
+        check('prelaunch errors excluded', not report['blockers'] and report['evidence_counts']['lua_errors'] == 0)
+        check('console uses complete activation count', 'Enemy activations: 201' in stdout.getvalue())
 
 
 def main():
@@ -42,6 +94,7 @@ def main():
     arrivals=tuning['extraction_arrivals']
     check('extraction wave deltas are relative to holdout start',arrivals[0]['seconds_after_evac_start']==4.0 and arrivals[1]['seconds_after_evac_start']==7.0)
     check('combat entry and clear counts parsed',tuning['combat_entries']==1 and tuning['combat_clears']==1)
+    check_long_run_report()
     print('FIRST LIGHT // COLLECTOR TELEMETRY PASS')
 
 

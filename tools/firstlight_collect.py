@@ -47,6 +47,8 @@ PATTERNS = {
     'mission_complete': re.compile(r'MISSION_COMPLETE', re.I),
 }
 
+EVIDENCE_TAIL_LIMIT = 180
+
 KV = re.compile(r'([A-Za-z_]+)=([^\s]+)')
 STAMP = re.compile(r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\b')
 
@@ -244,7 +246,12 @@ def main():
     evidence = {}
     for name, pattern in PATTERNS.items():
         hits = [line for line in merged if pattern.search(line)]
-        evidence[name] = hits[-180:]
+        evidence[name] = hits
+
+    # Metrics and blocker checks use all current-run events; only the diagnostic
+    # samples serialized into the report are bounded.
+    evidence_counts = {name: len(hits) for name, hits in evidence.items()}
+    evidence_tail = {name: hits[-EVIDENCE_TAIL_LIMIT:] for name, hits in evidence.items()}
 
     tuning=build_tuning(evidence)
     blockers = []
@@ -268,7 +275,9 @@ def main():
         'preflight': preflight,
         'logs': logs,
         'tuning':tuning,
-        'evidence': evidence,
+        'evidence': evidence_tail,
+        'evidence_counts': evidence_counts,
+        'evidence_tail_limit': EVIDENCE_TAIL_LIMIT,
         'blockers': blockers,
         'notes': notes,
         'human_review_required': [
