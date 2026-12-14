@@ -20,7 +20,7 @@ from typing import Iterable
 
 from PIL import Image, ImageEnhance, ImageFilter
 
-MODULE_VERSION = "first-light-material-polish-v1"
+MODULE_VERSION = "first-light-material-polish-v2"
 REGIONS = (
     (0.00, 0.00, 0.50, 0.50),
     (0.50, 0.00, 1.00, 0.50),
@@ -89,12 +89,35 @@ def _compose_tiles(tiles: Iterable[Image.Image]) -> Image.Image:
 
 
 def _normal_from_albedo(albedo: Image.Image, strength: float) -> Image.Image:
-    gray = albedo.convert("L").filter(ImageFilter.GaussianBlur(0.35))
-    scale=max(0.7, 9.5/max(1.0,strength))
-    gx=gray.filter(ImageFilter.Kernel((3,3),(-1,0,1,-2,0,2,-1,0,1),scale=scale,offset=128))
-    gy=gray.filter(ImageFilter.Kernel((3,3),(-1,-2,-1,0,0,0,1,2,1),scale=scale,offset=128))
-    blue=Image.new("L",albedo.size,244)
-    return Image.merge("RGB",(gx,gy,blue))
+    gray = albedo.convert('L').filter(ImageFilter.GaussianBlur(0.35))
+    w,h=gray.size
+    # Pillow's kernel leaves the outermost pixels unfiltered. Replicate the edge
+    # into a one-pixel border so every output texel receives the Sobel operation.
+    padded=Image.new('L',(w+2,h+2))
+    padded.paste(gray,(1,1))
+    padded.paste(gray.crop((0,0,w,1)),(1,0))
+    padded.paste(gray.crop((0,h-1,w,h)),(1,h+1))
+    padded.paste(gray.crop((0,0,1,h)),(0,1))
+    padded.paste(gray.crop((w-1,0,w,h)),(w+1,1))
+    for x,sx in ((0,0),(w+1,w-1)):
+        for y,sy in ((0,0),(h+1,h-1)):
+            padded.putpixel((x,y),gray.getpixel((sx,sy)))
+    scale=max(0.7,9.5/max(1.0,strength))
+    box=(1,1,w+1,h+1)
+    gx=padded.filter(ImageFilter.Kernel((3,3),(-1,0,1,-2,0,2,-1,0,1),scale=scale,offset=128)).crop(box)
+    gy=padded.filter(ImageFilter.Kernel((3,3),(-1,-2,-1,0,0,0,1,2,1),scale=scale,offset=128)).crop(box)
+    return Image.merge('RGB',(gx,gy,Image.new('L',gray.size,244)))
+
+
+def _normal_atlas_from_albedo(albedo, tile_size, strength):
+    """Generate each UV tile independently; adjacent materials cannot bleed."""
+    if albedo.size!=(tile_size*8,tile_size):
+        raise ValueError('normal atlas requires eight square UV tiles')
+    result=Image.new('RGB',albedo.size)
+    for i in range(8):
+        x=i*tile_size
+        result.paste(_normal_from_albedo(albedo.crop((x,0,x+tile_size,tile_size)),strength),(x,0))
+    return result
 
 
 def _surface_from_albedo(albedo: Image.Image, tile_size: int, roughness, metalness, reflectance=255) -> Image.Image:
@@ -146,7 +169,7 @@ def _build_kestrel(source: Path, target: Path):
     tiles = [_crop(hull, REGIONS[i], size, contrast=1.08, saturation=.82) for i in range(7)]
     tiles.append(_crop(interior, REGIONS[4], size, contrast=1.06, saturation=.80))
     atlas = _compose_tiles(tiles)
-    normal = _normal_from_albedo(atlas, 16.0)
+    normal = _normal_atlas_from_albedo(atlas,size,16.0)
     surface = _surface_from_albedo(atlas,size,(150,138,132,160,112,118,175,156),(188,205,175,210,230,224,82,128))
     emissive = _emission(atlas,size,{4:(255,92,28),5:(75,180,220),7:(32,112,128)},threshold=160)
     outputs={"kestrel_broadwing_atlas.png":atlas,"kestrel_broadwing_normal.png":normal,"kestrel_broadwing_surface.png":surface,"kestrel_broadwing_emissive.png":emissive}
@@ -159,7 +182,7 @@ def _build_meridian(source: Path, target: Path):
     tiles=[_crop(src,r,size,contrast=1.07,saturation=.75) for r in REGIONS]
     tiles[4]=Image.blend(tiles[4],Image.new("RGB",(size,size),(238,177,88)),.20)
     tiles[5]=Image.blend(tiles[5],Image.new("RGB",(size,size),(67,145,158)),.22)
-    atlas=_compose_tiles(tiles);normal=_normal_from_albedo(atlas,14.0)
+    atlas=_compose_tiles(tiles);normal=_normal_atlas_from_albedo(atlas,size,14.0)
     surface=_surface_from_albedo(atlas,size,(188,204,136,174,108,118,190,178),(18,42,210,54,24,20,12,72))
     emission=_emission(atlas,size,{4:(255,193,104),5:(25,112,132)},threshold=168)
     outputs={"meridian_fieldkit.png":atlas,"meridian_fieldkit_normal.png":normal,"meridian_fieldkit_surface.png":surface,"meridian_fieldkit_emission.png":emission}
@@ -170,7 +193,7 @@ def _build_meridian(source: Path, target: Path):
 def _build_m17(source: Path, target: Path):
     src=_source_image(source,"m17");size=512;order=(0,1,4,2,3,5,6,7)
     tiles=[_crop(src,REGIONS[i],size,contrast=1.11,saturation=.78) for i in order]
-    atlas=_compose_tiles(tiles);normal=_normal_from_albedo(atlas,20.0)
+    atlas=_compose_tiles(tiles);normal=_normal_atlas_from_albedo(atlas,size,20.0)
     surface=_surface_from_albedo(atlas,size,(184,170,142,198,122,134,208,188),(146,170,210,132,230,220,98,172))
     outputs={"m17_wreck_atlas.png":atlas,"m17_wreck_normal.png":normal,"m17_wreck_surface.png":surface}
     for name,im in outputs.items(): _save(target/name,im)
