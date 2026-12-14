@@ -1,7 +1,7 @@
 """Fast regression checks for the First Light material-polish pipeline."""
 from pathlib import Path
 from PIL import Image,ImageFile,ImageStat
-from firstlight_material_polish import _compose_tiles,_normal_from_albedo,_surface_from_albedo,_replace_field,_source_image
+from firstlight_material_polish import _compose_tiles,_normal_from_albedo,_normal_atlas_from_albedo,_surface_from_albedo,_replace_field,_source_image
 from firstlight_material_contracts import correct_brineglass_surface
 
 # The checked-in JPEG may arrive through a connector with only its terminal EOI
@@ -12,7 +12,25 @@ ImageFile.LOAD_TRUNCATED_IMAGES=True
 ROOT=Path(__file__).resolve().parents[1]
 SOURCE=ROOT/'tools/texture_sources/first_light'
 
+def check_normal_edges():
+    atlas=Image.new('RGB',(256,32))
+    for i in range(8):
+        atlas.paste((20,20,20) if i%2==0 else (230,230,230),(i*32,0,(i+1)*32,32))
+    normal=_normal_atlas_from_albedo(atlas,32,12.0)
+    assert normal.getchannel('R').getextrema()==(128,128)
+    assert normal.getchannel('G').getextrema()==(128,128)
+    assert normal.getchannel('B').getextrema()==(244,244)
+    # A real gradient produces detail, but cannot contaminate the adjacent tile.
+    for x in range(32):
+        atlas.paste((x*8,)*3,(x,0,x+1,32))
+    normal=_normal_atlas_from_albedo(atlas,32,12.0)
+    assert normal.crop((0,0,32,32)).getchannel('R').getextrema()!=(128,128)
+    assert normal.crop((32,0,256,32)).getchannel('R').getextrema()==(128,128)
+    print('PASS // isolated normal tiles and filtered outer edges')
+
+
 def main():
+    check_normal_edges()
     path=SOURCE/'first_light_material_sources.jpg'
     assert path.is_file(), path
     assert path.stat().st_size>4096,('material source unexpectedly small',path.stat().st_size)
